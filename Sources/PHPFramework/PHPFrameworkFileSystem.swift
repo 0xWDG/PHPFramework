@@ -547,6 +547,7 @@ private enum FilesystemPOSIX {
 	static let fstat = Darwin.fstat
 	static let ftruncate = Darwin.ftruncate
 	static let fwrite = Darwin.fwrite
+	static let write = Darwin.write
 	static let fread = Darwin.fread
 	static let tmpfile = Darwin.tmpfile
 	static let setvbuf = Darwin.setvbuf
@@ -572,6 +573,7 @@ private enum FilesystemPOSIX {
 	static let fstat = Glibc.fstat
 	static let ftruncate = Glibc.ftruncate
 	static let fwrite = Glibc.fwrite
+	static let write = Glibc.write
 	static let fread = Glibc.fread
 	static let tmpfile = Glibc.tmpfile
 	static let setvbuf = Glibc.setvbuf
@@ -807,14 +809,25 @@ extension PHPFramework {
 		var count = 0
 		while let data = fread(stream, 8192) {
 			if data.isEmpty { return count }
-			do {
-				try output.write(contentsOf: data)
-				count += data.count
-			} catch {
-				return nil
-			}
+			guard writeAll(data, to: output.fileDescriptor) else { return nil }
+			count += data.count
 		}
 		return nil
+	}
+
+	/// Writes the entire buffer, resuming after interrupted calls and short writes.
+	private func writeAll(_ data: Data, to descriptor: Int32) -> Bool {
+		return data.withUnsafeBytes { buffer in
+			guard let start = buffer.baseAddress else { return data.isEmpty }
+			var written = 0
+			while written < buffer.count {
+				let count = FilesystemPOSIX.write(descriptor, start.advanced(by: written), buffer.count - written)
+				if count < 0 && errno == EINTR { continue }
+				guard count > 0 else { return false }
+				written += count
+			}
+			return true
+		}
 	}
 
 	/// Applies a native advisory lock. Pass LOCK_SH, LOCK_EX, LOCK_UN, or combine a lock with LOCK_NB.
@@ -902,8 +915,13 @@ extension PHPFramework {
 
 		do {
 			try process.run()
-			try? pipe.fileHandleForReading.close()
-			try? pipe.fileHandleForWriting.close()
+			if #available(macOS 10.15, *) {
+				try? pipe.fileHandleForReading.close()
+				try? pipe.fileHandleForWriting.close()
+			} else {
+				pipe.fileHandleForReading.closeFile()
+				pipe.fileHandleForWriting.closeFile()
+			}
 			return PHPFileStream(pointer) {
 				process.waitUntilExit()
 				return process.terminationReason == .exit

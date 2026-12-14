@@ -14,6 +14,7 @@
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+import PHPFrameworkPOSIX
 #endif
 import Foundation
 
@@ -569,7 +570,7 @@ extension PHPFramework {
 		#if canImport(Darwin)
 		return Darwin.strptime(input, format, &fields)
 		#elseif canImport(Glibc)
-		return Glibc.strptime(input, format, &fields)
+		return format.withCString { phpframework_strptime(input, $0, &fields) }
 		#endif
 	}
 }

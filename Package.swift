@@ -16,7 +16,9 @@ let package = Package(
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "PHPFramework",
+            dependencies: [.target(name: "PHPFrameworkPOSIX", condition: .when(platforms: [.linux]))],
             resources: [.copy("Resources/zone.tab")]),
+        .target(name: "PHPFrameworkPOSIX"),
         .testTarget(
             name: "PHPFrameworkTests",
             dependencies: ["PHPFramework"]
