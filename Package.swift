@@ -17,7 +17,8 @@ let package = Package(
         .target(
             name: "PHPFramework",
             dependencies: [.target(name: "PHPFrameworkPOSIX", condition: .when(platforms: [.linux]))],
-            resources: [.copy("Resources/zone.tab")]),
+            resources: [.copy("Resources/zone.tab")],
+            linkerSettings: [.linkedLibrary("crypt", .when(platforms: [.linux]))]),
         .target(name: "PHPFrameworkPOSIX"),
         .testTarget(
             name: "PHPFrameworkTests",
