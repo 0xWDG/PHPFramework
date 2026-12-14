@@ -28,47 +28,61 @@ extension PHPFramework {
 		return resolved.year == year && resolved.month == month && resolved.day == day
 	}
 
+	/// Adds calendar units using the framework's default time zone, preserving local time across calendar changes.
 	public func date_add(_ date: Date, _ components: DateComponents) -> Date? {
-		return Calendar.current.date(byAdding: components, to: date)
+		return phpDateCalendar.date(byAdding: components, to: date)
 	}
 
+	/// Subtracts the calendar units represented by an interval from a local date.
+	/// - Returns: The adjusted date, or nil if any unit cannot be safely negated.
 	public func date_sub(_ date: Date, _ components: DateComponents) -> Date? {
+		let units: [Calendar.Component] = [.year, .month, .weekOfYear, .day, .hour, .minute, .second, .nanosecond]
 		var inverted = DateComponents()
-		inverted.year = components.year.map { -$0 }
-		inverted.month = components.month.map { -$0 }
-		inverted.day = components.day.map { -$0 }
-		inverted.hour = components.hour.map { -$0 }
-		inverted.minute = components.minute.map { -$0 }
-		inverted.second = components.second.map { -$0 }
-		return Calendar.current.date(byAdding: inverted, to: date)
+		for unit in units {
+			guard let value = components.value(for: unit) else {
+				continue
+			}
+
+			guard value > Int.min else {
+				return nil
+			}
+
+			inverted.setValue(-value, for: unit)
+		}
+
+		return phpDateCalendar.date(byAdding: inverted, to: date)
 	}
 
+	/// Parses an absolute date or supported relative expression and records parser diagnostics.
 	public func date_create(_ string: String = "now") -> Date? {
-		return parsePHPDate(string)
+		return recordPHPDateParse(parsePHPDate(string))
 	}
 
 	public func date_create_immutable(_ string: String = "now") -> Date? {
 		return date_create(string)
 	}
 
+	/// Parses a date using a PHP format string and records the last parse diagnostics.
 	public func date_create_from_format(_ format: String, _ string: String) -> Date? {
-		return phpDateFormatter(format).date(from: string)
+		return recordPHPDateParse(phpDateFormatter(format).date(from: string))
 	}
 
 	public func date_create_immutable_from_format(_ format: String, _ string: String) -> Date? {
 		return date_create_from_format(format, string)
 	}
 
+	/// Replaces the Gregorian calendar day while retaining the original local clock fields.
 	public func date_date_set(_ date: Date, _ year: Int, _ month: Int, _ day: Int) -> Date? {
-		var components = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
+		var components = phpDateCalendar.dateComponents([.hour, .minute, .second], from: date)
 		components.year = year
 		components.month = month
 		components.day = day
-		return Calendar.current.date(from: components)
+		return phpDateCalendar.date(from: components)
 	}
 
+	/// Returns the configured default time-zone identifier used for local calculations.
 	public func date_default_timezone_get() -> String {
-		return TimeZone.current.identifier
+		return NSTimeZone.default.identifier
 	}
 
 	public func date_default_timezone_set(_ identifier: String) -> Bool {
@@ -80,63 +94,35 @@ extension PHPFramework {
 		return true
 	}
 
+	/// Breaks the distance between two dates into calendar units in the default time zone.
 	public func date_diff(_ first: Date, _ second: Date) -> DateComponents {
-		return Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: first, to: second)
+		return phpDateCalendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: first, to: second)
 	}
 
 	public func date_format(_ date: Date, _ format: String) -> String {
 		return phpDateFormatter(format).string(from: date)
 	}
 
+	/// Converts signed quantities such as `2 weeks -3 days` into calendar increments.
+	/// Unrecognized expressions return empty components.
 	public func date_interval_create_from_date_string(_ string: String) -> DateComponents {
-		var components = DateComponents()
-		let tokens = string.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "-" }
-		var index = tokens.startIndex
-
-		while index < tokens.endIndex {
-			guard let value = Int(tokens[index]) else {
-				index = tokens.index(after: index)
-				continue
-			}
-
-			let unitIndex = tokens.index(after: index)
-			guard unitIndex < tokens.endIndex else {
-				break
-			}
-
-			let unit = tokens[unitIndex]
-			if unit.hasPrefix("year") {
-				components.year = value
-			} else if unit.hasPrefix("month") {
-				components.month = value
-			} else if unit.hasPrefix("day") {
-				components.day = value
-			} else if unit.hasPrefix("hour") {
-				components.hour = value
-			} else if unit.hasPrefix("minute") {
-				components.minute = value
-			} else if unit.hasPrefix("second") {
-				components.second = value
-			}
-
-			index = tokens.index(after: unitIndex)
-		}
-
-		return components
+		return phpRelativeComponents(string) ?? DateComponents()
 	}
 
 	public func date_modify(_ date: Date, _ interval: DateComponents) -> Date? {
 		return date_add(date, interval)
 	}
 
-	public func date_offset_get(_ date: Date, _ timezone: TimeZone = .current) -> Int {
+	/// Returns the offset from UTC in seconds, including daylight saving at the given date.
+	public func date_offset_get(_ date: Date, _ timezone: TimeZone = NSTimeZone.default) -> Int {
 		return timezone.secondsFromGMT(for: date)
 	}
 
+	/// Returns local calendar fields from a parsed date and updates the parser diagnostics.
 	public func date_parse(_ string: String) -> [String: Int] {
-		let date = parsePHPDate(string)
+		let date = recordPHPDateParse(parsePHPDate(string))
 		let components = date.map {
-			Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0)
+			phpDateCalendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0)
 		}
 
 		return [
@@ -154,9 +140,10 @@ extension PHPFramework {
 		return phpDateFormatter(format).string(from: date)
 	}
 
+	/// Returns the local date fields for a Unix timestamp, with zero-based weekday and day of year.
 	public func getdate(_ timestamp: TimeInterval? = nil) -> [String: Int] {
 		let date = Date(timeIntervalSince1970: timestamp ?? Date().timeIntervalSince1970)
-		let components = Calendar.current.dateComponents(
+		let components = phpDateCalendar.dateComponents(
 			[.year, .month, .day, .hour, .minute, .second, .weekday, .weekdayOrdinal],
 			from: date
 		)
@@ -166,10 +153,10 @@ extension PHPFramework {
 			"minutes": components.minute ?? 0,
 			"hours": components.hour ?? 0,
 			"mday": components.day ?? 0,
-			"wday": components.weekday ?? 0,
+			"wday": (components.weekday ?? 1) - 1,
 			"mon": components.month ?? 0,
 			"year": components.year ?? 0,
-			"yday": Calendar.current.ordinality(of: .day, in: .year, for: date).map { $0 - 1 } ?? 0
+			"yday": phpDateCalendar.ordinality(of: .day, in: .year, for: date).map { $0 - 1 } ?? 0
 		]
 	}
 
@@ -193,6 +180,7 @@ extension PHPFramework {
 		return String(format: "%.6f %.0f", now - seconds, seconds)
 	}
 
+	/// Interprets calendar fields in the default time zone and returns a Unix timestamp.
 	// swiftlint:disable:next function_parameter_count
 	public func mktime(
 		_ hour: Int,
@@ -203,7 +191,7 @@ extension PHPFramework {
 		_ year: Int
 	) -> TimeInterval {
 		var components = DateComponents()
-		components.calendar = Calendar.current
+		components.calendar = phpDateCalendar
 		components.year = year
 		components.month = month
 		components.day = day
@@ -213,8 +201,15 @@ extension PHPFramework {
 		return components.date?.timeIntervalSince1970 ?? 0
 	}
 
-	public func strtotime(_ string: String) -> TimeInterval? {
-		return parsePHPDate(string)?.timeIntervalSince1970
+	/// Parses a date or common English relative expression as a Unix timestamp.
+	/// - Parameters:
+	///   - string: An ISO-8601 date, supported numeric format, or relative phrase such as
+	///     `tomorrow`, `next Friday`, or `2 weeks ago`.
+	///   - baseTimestamp: The instant relative expressions apply to. Defaults to the current time.
+	/// - Returns: The resulting timestamp, or nil if parsing fails.
+	public func strtotime(_ string: String, _ baseTimestamp: TimeInterval? = nil) -> TimeInterval? {
+		let base = baseTimestamp.map(Date.init(timeIntervalSince1970:)) ?? Date()
+		return recordPHPDateParse(parsePHPDate(string, relativeTo: base))?.timeIntervalSince1970
 	}
 
 	public func time() -> Int {
@@ -237,37 +232,158 @@ extension PHPFramework {
 		return timezone.secondsFromGMT(for: date)
 	}
 
+	/// Returns the version of the time-zone data provided by Foundation.
 	public func timezone_version_get() -> String {
-		return TimeZone.current.identifier
+		return TimeZone.timeZoneDataVersion
 	}
 
-	private func phpDateFormatter(_ phpFormat: String) -> DateFormatter {
+	/// Gregorian calendar used for local PHP date calculations.
+	private var phpDateCalendar: Calendar {
+		var calendar = Calendar(identifier: .gregorian)
+		calendar.timeZone = NSTimeZone.default
+		return calendar
+	}
+
+	/// Creates a locale-stable parser or formatter using the configured calendar zone.
+	func phpDateFormatter(_ phpFormat: String, timeZone: TimeZone = NSTimeZone.default) -> DateFormatter {
 		let formatter = DateFormatter()
 		formatter.locale = Locale(identifier: "en_US_POSIX")
+		formatter.timeZone = timeZone
 		formatter.dateFormat = swiftDateFormat(fromPHP: phpFormat)
 		return formatter
 	}
 
-	private func parsePHPDate(_ string: String) -> Date? {
-		if string.lowercased() == "now" {
-			return Date()
+	/// Publishes parse diagnostics on the calling thread so concurrent callers do not share errors.
+	private func recordPHPDateParse(_ date: Date?) -> Date? {
+		let diagnostics = Thread.current.threadDictionary
+		let key = "PHPFramework.dateParseErrors"
+		if date == nil {
+			diagnostics[key] = [
+				"warning_count": 0, "warnings": [Int: String](),
+				"error_count": 1, "errors": [0: "Unable to parse the date"]
+			]
+		} else {
+			diagnostics.removeObject(forKey: key)
 		}
 
-		if let timestamp = TimeInterval(string) {
+		return date
+	}
+
+	/// Parses absolute dates before resolving relative expressions against the supplied instant.
+	private func parsePHPDate(_ input: String, relativeTo base: Date = Date()) -> Date? {
+		let string = input.trimmingCharacters(in: .whitespacesAndNewlines)
+		let numeric = string.hasPrefix("@") ? String(string.dropFirst()) : string
+		if let timestamp = TimeInterval(numeric), timestamp.isFinite {
 			return Date(timeIntervalSince1970: timestamp)
 		}
 
+		let iso8601 = ISO8601DateFormatter()
+		for options: ISO8601DateFormatter.Options in [
+			[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]
+		] {
+			iso8601.formatOptions = options
+			if let date = iso8601.date(from: string) {
+				return date
+			}
+		}
+
 		let formats = ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd", "MM/dd/yyyy", "dd-MM-yyyy", "yyyy/MM/dd"]
+		let formatter = DateFormatter()
+		formatter.locale = Locale(identifier: "en_US_POSIX")
+		formatter.timeZone = NSTimeZone.default
 		for format in formats {
-			let formatter = DateFormatter()
-			formatter.locale = Locale(identifier: "en_US_POSIX")
 			formatter.dateFormat = format
 			if let date = formatter.date(from: string) {
 				return date
 			}
 		}
 
-		return nil
+		return phpRelativeDate(string.lowercased(), from: base)
+	}
+
+	/// Resolves day names and signed calendar increments in the configured time zone.
+	private func phpRelativeDate(_ string: String, from base: Date) -> Date? {
+		guard base.timeIntervalSince1970.isFinite else {
+			return nil
+		}
+
+		let calendar = phpDateCalendar
+		let start = calendar.startOfDay(for: base)
+		switch string {
+		case "now":
+			return base
+		case "today", "midnight":
+			return start
+		case "tomorrow":
+			return calendar.date(byAdding: .day, value: 1, to: start)
+		case "yesterday":
+			return calendar.date(byAdding: .day, value: -1, to: start)
+		case "noon":
+			return calendar.date(bySettingHour: 12, minute: 0, second: 0, of: base)
+		default:
+			break
+		}
+
+		let tokens = string.split(whereSeparator: \.isWhitespace)
+		if tokens.count == 2, ["last", "next"].contains(tokens[0]) {
+			let names = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+			if let weekday = names.firstIndex(of: String(tokens[1])) {
+				let current = calendar.component(.weekday, from: base) - 1
+				let advance = (weekday - current + 6) % 7 + 1
+				let retreat = (current - weekday + 6) % 7 + 1
+				return calendar.date(byAdding: .day, value: tokens[0] == "next" ? advance : -retreat, to: start)
+			}
+		}
+
+		return phpRelativeComponents(string).flatMap { calendar.date(byAdding: $0, to: base) }
+	}
+
+	/// Parses complete quantity-unit pairs and accumulates repeated units with overflow checks.
+	private func phpRelativeComponents(_ string: String) -> DateComponents? {
+		var tokens = string.lowercased().split { $0.isWhitespace || $0 == "," }
+		let ago = tokens.last == "ago"
+		if ago {
+			tokens.removeLast()
+		}
+
+		guard !tokens.isEmpty, tokens.count.isMultiple(of: 2) else {
+			return nil
+		}
+
+		let units: [Substring: Calendar.Component] = [
+			"year": .year, "month": .month, "week": .weekOfYear, "day": .day,
+			"hour": .hour, "minute": .minute, "second": .second
+		]
+		var components = DateComponents()
+		for index in stride(from: 0, to: tokens.count, by: 2) {
+			let unit = tokens[index + 1]
+			let singular = unit.last == "s" ? unit.dropLast() : unit
+			guard let component = units[singular], let number = phpRelativeQuantity(tokens[index]) else {
+				return nil
+			}
+
+			let signed = number.multipliedReportingOverflow(by: ago ? -1 : 1)
+			let total = (components.value(for: component) ?? 0).addingReportingOverflow(signed.partialValue)
+			guard !signed.overflow, !total.overflow else {
+				return nil
+			}
+
+			components.setValue(total.partialValue, for: component)
+		}
+
+		return components
+	}
+
+	/// Converts a quantity or relative direction to the calendar increment it represents.
+	private func phpRelativeQuantity(_ token: Substring) -> Int? {
+		switch token {
+		case "next", "a", "an":
+			return 1
+		case "last":
+			return -1
+		default:
+			return Int(token)
+		}
 	}
 
 	private func swiftDateFormat(fromPHP format: String) -> String {
